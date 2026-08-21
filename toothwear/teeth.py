@@ -171,9 +171,18 @@ class DentalMesh:
         self,
         colors: bool=True,
     ) -> open3d.geometry.TriangleMesh:
+        
+        # 1. Garante que os vértices sejam float64 (Vector3dVector espera double/float64)
+        # O .copy() é vital para garantir que o array seja CONTÍNUO na memória
+        v_fixed = np.ascontiguousarray(self.vertices, dtype=np.float64)
+
+        # 2. Garante que os triângulos sejam int32 (Vector3iVector espera int de 32 bits!)
+        # Se o NumPy estiver enviando int64 (padrão no Windows/Linux 64 bits), dá SegFault.
+        t_fixed = np.ascontiguousarray(self.triangles, dtype=np.int32)
+
         o3d_mesh = open3d.geometry.TriangleMesh(
-            vertices=open3d.utility.Vector3dVector(self.vertices),
-            triangles=open3d.utility.Vector3iVector(self.triangles),
+            vertices=open3d.utility.Vector3dVector(v_fixed),
+            triangles=open3d.utility.Vector3iVector(t_fixed),
         )
         o3d_mesh.compute_vertex_normals()
 

@@ -51,6 +51,12 @@ def ransac_icp(
             radius=5 * voxel_size, max_nn=100,
         ),
     }
+    if len(reference_pcd.points) < 5 or len(test_pcd.points) < 5:
+        if verbose:
+            print(f"\n\n ########### Skipping tooth (too few points): "
+                  f"ref={len(reference_pcd.points)}, test={len(test_pcd.points)}")
+        return None
+    
     reference_fpfh = reg.compute_fpfh_feature(reference_pcd, **fpfh_cfg)
     test_fpfh = reg.compute_fpfh_feature(test_pcd, **fpfh_cfg)
 
@@ -71,6 +77,12 @@ def ransac_icp(
     )
 
     # register point clouds locally given coordinate correspondences
+    reference_pcd.estimate_normals(
+        open3d.geometry.KDTreeSearchParamHybrid(radius=voxel_size * 2, max_nn=30)
+    )
+    test_pcd.estimate_normals(
+        open3d.geometry.KDTreeSearchParamHybrid(radius=voxel_size * 2, max_nn=30)
+    )
     icp_cfg = {
         'max_correspondence_distance': voxel_size,
         'init': result.transformation,
