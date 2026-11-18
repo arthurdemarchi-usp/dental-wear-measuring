@@ -1,4 +1,5 @@
 import gc
+import json
 import os
 os.environ["PYOPENGL_PLATFORM"] = "egl"
 
@@ -10,12 +11,22 @@ from pathlib import Path
 from typing import Dict, Optional, Tuple
 
 import numpy as np
+import openpyxl
 import pandas as pd
 from tqdm import tqdm
-import json
 
 from toothwear.io import load_dental_mesh
 from toothwear.register import procrustes, ransac_icp
+from toothwear.statistics import (
+    LEGEND_SHEET_NAME,
+    STATISTICS,
+    WEAR_THRESHOLD_MM,
+    assert_sheet_name_available,
+    legend_is_current,
+    legend_sheet,
+    legend_sheet_title,
+    needs_legend,
+)
 from toothwear.visualization import (
     draw_correspondences,
     draw_heatmap,
@@ -48,6 +59,7 @@ def save_completed(output_path: Path, completed: set):
         json.dump(sorted(completed), f)
 
 def write_patient_sheet(output_path: Path, patient_id: str, df: pd.DataFrame):
+    assert_sheet_name_available(patient_id)
     if output_path.exists():
         with pd.ExcelWriter(output_path, mode='a', engine='openpyxl',
                            if_sheet_exists='replace') as writer:
@@ -55,6 +67,52 @@ def write_patient_sheet(output_path: Path, patient_id: str, df: pd.DataFrame):
     else:
         with pd.ExcelWriter(output_path) as writer:
             df.to_excel(writer, sheet_name=patient_id, index=False)
+
+def read_workbook_legend(
+    output_path: Path,
+) -> Tuple[Tuple[str, ...], Tuple[Tuple[object, ...], ...]]:
+    """The workbook's sheet names, and the legend sheet's cells (none when absent)."""
+    workbook = openpyxl.load_workbook(output_path, read_only=True)
+    try:
+        sheet_names = tuple(workbook.sheetnames)
+        legend_title = legend_sheet_title(sheet_names)
+        if legend_title is None:
+            return sheet_names, ()
+        cells = tuple(
+            tuple(row) for row in workbook[legend_title].iter_rows(values_only=True)
+        )
+        return sheet_names, cells
+    finally:
+        workbook.close()
+
+def write_legend_sheet(output_path: Path) -> None:
+    """Write the legend sheet, or refresh it when the workbook's copy is stale.
+
+    Idempotent and self-correcting: the patient loop and the chunked runner
+    re-enter this function against the same workbook, so the tab's presence says
+    nothing about its content — a legend written for another threshold, or by an
+    older build, has to be rewritten in place. Checking the tab's name alone
+    would keep such a legend in the workbook forever.
+    """
+    sheet_rows = legend_sheet(WEAR_THRESHOLD_MM).frame()
+    if output_path.exists():
+        sheet_names, existing_rows = read_workbook_legend(output_path)
+        if not needs_legend(sheet_names) and legend_is_current(existing_rows, WEAR_THRESHOLD_MM):
+            return
+        legend_title = legend_sheet_title(sheet_names)
+        if legend_title is None:
+            legend_title = LEGEND_SHEET_NAME
+        with pd.ExcelWriter(output_path, mode='a', engine='openpyxl',
+                           if_sheet_exists='replace') as writer:
+            pd.DataFrame(sheet_rows).to_excel(
+                writer, sheet_name=legend_title, index=False, header=False
+            )
+    else:
+        with pd.ExcelWriter(output_path) as writer:
+            pd.DataFrame(sheet_rows).to_excel(
+                writer, sheet_name=LEGEND_SHEET_NAME, index=False, header=False
+            )
+
 def merge_teeth(
     tooth_dict: Dict[int, DentalMesh],
     reference: bool = True,
@@ -208,7 +266,10 @@ def main(
 
     return tooth_pairs, wears
 
-METRICS = ['max_gain', 'error_mean_loss', 'average_wear', 'median_wear', 'standard_deviation', 'max_loss', 'area', 'volume']
+# The write list and the Legend sheet are one declaration in
+# toothwear.statistics: a statistic cannot be written without being explained,
+# or explained without being written.
+METRICS = [statistic.key for statistic in STATISTICS]
 
 def patient_heights(root: Path, patient_id: str, verbose: int = 0, images_dir = None) -> pd.DataFrame:
     files = sorted(root.glob(f'{patient_id}_*_*.*'))
@@ -259,6 +320,12 @@ if __name__ == "__main__":
         all_files = list(root.glob("*_*_*.*"))
         args.patients = sorted({f.name.split('_')[0] for f in all_files})
 
+    # Every ID is checked before any measurement runs: a collision found inside
+    # the loop would abort after earlier patients were written and checkpointed.
+    # The writer keeps its own guard for the callers that reach it directly.
+    for patient_id in args.patients:
+        assert_sheet_name_available(patient_id)
+
     completed = load_completed(output_path)
     if completed:
         print(f"Resuming: {len(completed)} patients already processed ({', '.join(sorted(completed))})")
@@ -274,8 +341,16 @@ if __name__ == "__main__":
         print(f"\n\n\n ############ Processing patient {patient_id}... ##################")
         df = patient_heights(root, patient_id, verbose=args.verbose, images_dir=images_dir)
         write_patient_sheet(output_path, patient_id, df)
+        # The workbook is created by the first patient's sheet, so its absence
+        # still means no patient was measured.
+        write_legend_sheet(output_path)
         completed.add(patient_id)
         save_completed(output_path, completed)
         gc.collect()
+
+    # A resumed run can have every patient already completed, which means the
+    # loop wrote no sheet at all and the legend still has to be ensured.
+    if output_path.exists():
+        write_legend_sheet(output_path)
 
     print(f"Finished! Output saved to {output_path}")

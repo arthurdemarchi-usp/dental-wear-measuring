@@ -21,7 +21,7 @@ Below are the 10 statistics calculated by the `draw_heatmap` method and stored i
 
 **Interpretation**: Mean error in areas of tissue loss (specific losses). Only works with negative values.
 
-- Low numbers → approximately 50% fewer negative distances, minimum component tissue margin.
+- Low numbers → shallow average loss among the points that lost material.
 
 ## 3. average_wear
 
@@ -29,7 +29,7 @@ Below are the 10 statistics calculated by the `draw_heatmap` method and stored i
 
 - Calculated as: `np.mean(distances)`
 
-**Interpretation**: Consider the displacement of 0.2 millimeters (mutual average of all distances).
+**Interpretation**: The mean of all signed distances between the two surfaces.
 
 - Includes both tissue loss and tissue gain.
 - The average surface value is a very useful comparative indicator.
@@ -40,7 +40,7 @@ Below are the 10 statistics calculated by the `draw_heatmap` method and stored i
 
 - Calculated as: `np.median(distances)`
 
-**Interpretation**: Median of the displacement of 0.2 millimeters (50% below, 50% above).
+**Interpretation**: The median of all signed distances between the two surfaces (50% below, 50% above).
 
 - Similar to the mean, but uses the middle displacement of the points, so that outliers do not have an impact.
 
@@ -68,7 +68,7 @@ Below are the 10 statistics calculated by the `draw_heatmap` method and stored i
 
 ## 7. mad (mean absolute deviation)
 
-**Calculation**: mean of the deviations of each observation from the mean deviation (float)
+**Calculation**: mean of each observation's deviation from the observations' mean (float)
 
 - Calculated as: `np.mean(np.abs(distances - np.mean(distances)))`
 
@@ -76,14 +76,14 @@ Below are the 10 statistics calculated by the `draw_heatmap` method and stored i
 
 ## 8. pct_wear (percentage of wear)
 
-**Calculation**: percentage of distances below -0.02 millimeters (float)
+**Calculation**: percentage of reference (baseline) vertices whose signed distance is more negative than the wear threshold `WEAR_THRESHOLD_MM` (float)
 
-- Calculated as: `np.mean(distances < -0.02) * 100`
+- Calculated as: `np.mean(distances < -WEAR_THRESHOLD_MM) * 100`
 
-**Interpretation**: Percentage of points on the test surface that are below the difference equivalent to 0.02 mm relative to the reference surface with a textured margin.
+**Interpretation**: Percentage of reference (baseline) surface vertices that sit below the follow-up surface by more than `WEAR_THRESHOLD_MM`. There is one value per reference vertex; the follow-up surface is the one measured to.
 
 - Low percentage numbers mean lower wear.
-- High numbers mean that larger portions of the test surfaces have problematically severe tissue loss (>0.02 mm).
+- High numbers mean that larger portions of the test surfaces have problematically severe tissue loss (beyond the wear threshold).
 
 ## 9. area
 
@@ -111,4 +111,4 @@ Below are the 10 statistics calculated by the `draw_heatmap` method and stored i
 - Negative distances represent tissue loss (the tissues of the reference surface are exposed).
 - Positive distances represent tissue gain (the tissues of the test surface are exposed).
 - Values are calculated only for valid (non-NaN) points.
-- The 50th percentile is used to determine the wear percentage (`pct_wear`).
+- `pct_wear` uses the fixed threshold `WEAR_THRESHOLD_MM` from `toothwear/statistics.py`, compared strictly (`<`), so a point that lost exactly the threshold is not counted.
