@@ -8,6 +8,7 @@ from scipy.spatial.transform import Rotation
 from PIL import Image
 import io
 
+from toothwear.statistics import WEAR_THRESHOLD_MM
 from toothwear.teeth import DentalMesh, palette
 
 
@@ -188,7 +189,7 @@ def draw_correspondences(
 
 def distances_to_colors(
     distances: NDArray[np.float32],
-    nominal: Tuple[float, float]=(-0.02, 0.02),
+    nominal: Tuple[float, float]=(-WEAR_THRESHOLD_MM, WEAR_THRESHOLD_MM),
     critical: Tuple[float, float]=(-0.2, 0.2),
     n_segments: int=21,
 ) -> NDArray[np.float32]:
@@ -296,7 +297,7 @@ def draw_heatmap(
             'standard_deviation': np.std(distances),
             'max_loss': np.min(distances),
             'mad': np.mean(np.abs(distances - np.mean(distances))),
-            'pct_wear': np.mean(distances < -0.02) * 100,
+            'pct_wear': np.mean(distances < -WEAR_THRESHOLD_MM) * 100,
             'area': reference.area,
             'volume': volume,
         }
