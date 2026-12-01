@@ -218,6 +218,12 @@ def main(
                 wears[fdi] = None
                 continue
             reference_tooth = reference_tooth.transform(result.transformation)
+
+            sgn_final = reference_tooth.signed_distances(test_tooth)
+            occ_final = reference_tooth.normals @ normal >= 0
+            sgn_final[~occ_final] = np.nan
+            highlight_idx = int(np.nanargmin(sgn_final)) if np.any(np.isfinite(sgn_final)) else -1
+
             if verbose >= 2 and images_dir and basefilename:
                 ref_crop_fine = ref_tooth_crop.transform(result.transformation)
                 draw_heatmap(
@@ -228,15 +234,12 @@ def main(
                 )
                 # legacy: draw_meshes(ref_tooth_crop, test_tooth_crop, ...)  # meshes_ransac_icp — black silhouette
             elif verbose >= 2:
-                draw_result(reference_tooth, test_tooth)
+                draw_result(reference_tooth, test_tooth, point_idx=highlight_idx)
 
-            sgn_final = reference_tooth.signed_distances(test_tooth)
-            occ_final = reference_tooth.normals @ normal >= 0
-            sgn_final[~occ_final] = np.nan
             heatmap_mesh, wear = draw_heatmap(
                 reference_tooth, test_tooth,
                 return_max=True, verbose=True,
-                highlight_idx=np.nanargmin(sgn_final),
+                highlight_idx=highlight_idx,
                 label='Purple = deepest wear point (that is in occlusion area)',
                 output_dir=images_dir  / f"{fdi}" if verbose >= 2 else images_dir if verbose >=1 else None,
                 filename=f'heatmap_final_{fdi}_{basefilename}' if verbose >= 1 and images_dir and basefilename else None,

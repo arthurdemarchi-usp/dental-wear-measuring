@@ -414,20 +414,30 @@ def draw_landmark(
 def draw_result(
     reference: DentalMesh,
     test: DentalMesh,
-    point_idx: int=-1,
+    point_idx: Optional[int] = None,
     normal: Optional[NDArray[np.float32]]=None,
     output_dir: Optional[Path] = None,
     filename: Optional[str] = None,
 ) -> None:
+    """Draw the comparison, highlighting a deepest-wear point.
+
+    ``None`` computes the point from finite signed distances; ``-1`` disables
+    the highlight; a non-negative index highlights that vertex.
+    """
     heatmap = draw_heatmap(reference, test)
 
-    if point_idx == -1:
+    if point_idx is None:
         sgn_dists = reference.signed_distances(test)
-        point_idx = np.nanargmin(sgn_dists)
+        if np.any(np.isfinite(sgn_dists)):
+            point_idx = int(np.nanargmin(sgn_dists))
+        else:
+            point_idx = -1
 
-    colors = np.asarray(heatmap.vertex_colors).copy()
-    colors[point_idx] = [1.0, 0.0, 1.0]
-    heatmap.vertex_colors = open3d.utility.Vector3dVector(colors)
+    if point_idx >= 0:
+        colors = np.asarray(heatmap.vertex_colors).copy()
+        if point_idx < len(colors):
+            colors[point_idx] = [1.0, 0.0, 1.0]
+            heatmap.vertex_colors = open3d.utility.Vector3dVector(colors)
 
     if normal is None:
         normal = reference.normals.mean(0)
