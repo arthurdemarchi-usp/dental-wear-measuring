@@ -13,12 +13,25 @@ WEAR_THRESHOLD_MM = 0.02
 
 LEGEND_SHEET_NAME = "Legend"
 
+# The sheet that records the comparisons the driver did not make: one row per
+# arch that has nothing to compare. A fixed title like the legend's, so a patient
+# id may not take it either — Excel compares sheet titles case-insensitively, and
+# a patient sheet over it would hide the record of what is missing.
+NOT_MEASURED_SHEET_NAME = "Not measured"
+
+# Every title the driver writes for itself, and therefore every title a patient
+# sheet may not take.
+RESERVED_SHEET_NAMES: Tuple[str, ...] = (
+    LEGEND_SHEET_NAME,
+    NOT_MEASURED_SHEET_NAME,
+)
+
 # The slot a statistic's explanation uses to place the threshold in its text.
 THRESHOLD_SLOT = "{threshold}"
 
 
 class SheetNameCollisionError(ValueError):
-    """A patient ID would collide with the legend sheet's title."""
+    """A patient ID would collide with a sheet title the driver writes."""
 
 
 class ThresholdSlotError(ValueError):
@@ -148,8 +161,9 @@ def legend_sheet(threshold_mm: float) -> LegendSheet:
 
     return LegendSheet(
         note=(
-            "Each follow-up block's columns are named 0-<follow-up>_<column>, "
-            "and this legend is written in English only."
+            "Each block's columns are named "
+            "<arch>_<baseline>-<follow-up>_<column>, and this legend is "
+            "written in English only."
         ),
         header=("Column", "Unit", "How to read"),
         statistics=tuple(
@@ -192,9 +206,10 @@ def needs_legend(existing_sheet_names: Sequence[str]) -> bool:
 
 
 def assert_sheet_name_available(patient_id: str) -> None:
-    """Reject a patient ID that would collide with the legend sheet's title."""
-    if patient_id.casefold() == LEGEND_SHEET_NAME.casefold():
-        raise SheetNameCollisionError(
-            f"Patient ID {patient_id!r} collides with the legend sheet name "
-            f"{LEGEND_SHEET_NAME!r}."
-        )
+    """Reject a patient ID that would collide with a title the driver writes."""
+    for reserved in RESERVED_SHEET_NAMES:
+        if patient_id.casefold() == reserved.casefold():
+            raise SheetNameCollisionError(
+                f"Patient ID {patient_id!r} collides with the reserved sheet "
+                f"name {reserved!r}."
+            )

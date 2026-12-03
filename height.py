@@ -19,6 +19,7 @@ from toothwear.io import load_dental_mesh
 from toothwear.register import procrustes, ransac_icp
 from toothwear.statistics import (
     LEGEND_SHEET_NAME,
+    NOT_MEASURED_SHEET_NAME,
     STATISTICS,
     WEAR_THRESHOLD_MM,
     assert_sheet_name_available,
@@ -43,6 +44,9 @@ FDI = [
     31, 32, 33, 34, 35, 36, 37, 38,
     41, 42, 43, 44, 45, 46, 47, 48,
 ]
+
+# The arches the driver measures, in the order a patient's sheet is written.
+ARCHES = ('mandible', 'maxilla')
 
 CHECKPOINT_SUFFIX = ".checkpoint"
 
@@ -274,31 +278,182 @@ def main(
 # or explained without being written.
 METRICS = [statistic.key for statistic in STATISTICS]
 
-def patient_heights(root: Path, patient_id: str, verbose: int = 0, images_dir = None) -> pd.DataFrame:
-    files = sorted(root.glob(f'{patient_id}_*_*.*'))
-    times = sorted({f.name.split('_')[1] for f in files if f.name.split('_')[1].isdigit()})
-    followups = [time for time in times if time != '0']
+# A scan is a mesh whose annotation sits beside it. The file's extension alone
+# says which of the two a file is, and the mesh extensions are the loader's own
+# preference order.
+MESH_EXTENSIONS = ('.obj', '.stl', '.ply')
+ANNOTATION_EXTENSION = '.json'
+
+# Why a comparison the scans do not support was not made — a closed vocabulary,
+# because the skip sheet states a fact about the archive and nothing else.
+NO_SCAN = 'no scan'
+BASELINE_ONLY = 'baseline only'
+
+# The reserved sheet's columns, in the order a reader needs them to find the
+# block the row is about.
+NOT_MEASURED_COLUMNS = ('Patient', 'Arch', 'Baseline', 'Follow-up', 'Reason')
+
+class MissingAnnotationError(ValueError):
+    """A scan's mesh is in the input directory and its annotation is not."""
+
+def scan_kind(extension: str) -> Optional[str]:
+    """What a file with this extension contributes to a scan, if anything."""
+    suffix = '.' + extension.lower()
+    if suffix in MESH_EXTENSIONS:
+        return 'mesh'
+    if suffix == ANNOTATION_EXTENSION:
+        return 'annotation'
+    return None
+
+def discover_scans(
+    root: Path, patient_id: str
+) -> Dict[str, Dict[str, Dict[str, Path]]]:
+    """The scans the input directory holds: ``arch -> exam index -> kind -> file``.
+
+    The stem is split on its trailing two separators, so the patient token is
+    free to contain separators of its own, and a file whose remaining prefix is
+    another patient's is not this patient's scan. A mesh with no annotation fails
+    the job here, before anything is measured: the pipeline publishes a scan and
+    its prediction together, so a lone mesh is a data fault rather than a
+    comparison the driver declined.
+    """
+    scans = {arch: {} for arch in ARCHES}
+    for path in sorted(root.glob(f'{patient_id}_*_*.*')):
+        stem, separator, extension = path.name.rpartition('.')
+        fields = stem.split('_')
+        kind = scan_kind(extension) if separator else None
+        if kind is None or len(fields) < 3:
+            continue
+        arch, index = fields[-1], fields[-2]
+        if arch not in scans or not index.isascii() or not index.isdigit():
+            continue
+        if '_'.join(fields[:-2]) != patient_id:
+            continue
+        scans[arch].setdefault(index, {})[kind] = path
+
+    for arch in ARCHES:
+        for index in sorted(scans[arch], key=int):
+            kinds = scans[arch][index]
+            if 'mesh' in kinds and 'annotation' not in kinds:
+                mesh_file = kinds['mesh']
+                raise MissingAnnotationError(
+                    f'scan {mesh_file.name!r} has no annotation: '
+                    f'{mesh_file.with_suffix(ANNOTATION_EXTENSION).name!r} is '
+                    f'missing from patient {patient_id!r}'
+                )
+    return scans
+
+def scan_comparisons(scans: Dict[str, Dict[str, Dict[str, Path]]]):
+    """The comparisons the scans support, and the ones they do not.
+
+    Each arch is compared against the earliest exam *it* has, discovered from the
+    file set instead of assumed to be exam zero, so a patient whose second arch
+    was captured later is measured rather than refused. Returns
+    ``(measurements, skipped)``: ``(arch, baseline, followup)`` triples to
+    measure, and ``(arch, baseline, followup, reason)`` tuples for the
+    comparisons not made, with an empty baseline or follow-up where the archive
+    has none.
+    """
+    measurements, skipped = [], []
+    for arch in ARCHES:
+        complete = sorted(
+            (
+                index
+                for index, kinds in scans[arch].items()
+                if 'mesh' in kinds and 'annotation' in kinds
+            ),
+            key=int,
+        )
+        if not complete:
+            skipped.append((arch, '', '', NO_SCAN))
+            continue
+        baseline, followups = complete[0], complete[1:]
+        if not followups:
+            skipped.append((arch, baseline, '', BASELINE_ONLY))
+            continue
+        measurements.extend(
+            (arch, baseline, followup) for followup in followups
+        )
+    return tuple(measurements), tuple(skipped)
+
+def patient_heights(
+    root: Path, patient_id: str, verbose: int = 0, images_dir = None
+) -> Tuple[pd.DataFrame, Tuple[Tuple[str, str, str, str], ...]]:
+    """One row per FDI tooth and one block per comparison the scans support.
+
+    Each block is named for the arch, the exam it was compared against and the
+    follow-up — ``{arch}_{baseline}-{followup}_{metric}`` — because the baseline
+    is discovered per arch and the header has to state which two exams it
+    compared. The second return value is the comparisons that were not made,
+    which the caller writes into the workbook's reserved sheet.
+    """
+    measurements, skipped = scan_comparisons(discover_scans(root, patient_id))
 
     df = pd.DataFrame({'FDI': FDI})
     patient_images_dir = images_dir / patient_id if images_dir else None
 
-    for followup in followups:
-        wears = {}
-        for arch in ['mandible', 'maxilla']:
-            reference_stem = f'{patient_id}_0_{arch}'
-            test_stem = f'{patient_id}_{followup}_{arch}'
-            tooth_pairs, arch_wears = main(root, reference_stem, test_stem, verbose=verbose, images_dir=patient_images_dir, basefilename=f'{patient_id}_{followup}_{arch}')
-            valid_teeth = [t for t in tooth_pairs.values() if t is not None]
-            wears.update(arch_wears)
-            gc.collect()
+    for arch, baseline, followup in measurements:
+        # The heatmaps stay named for the follow-up and the arch: stage 4 reads
+        # that name back as the comparison it publishes.
+        _, arch_wears = main(
+            root,
+            f'{patient_id}_{baseline}_{arch}',
+            f'{patient_id}_{followup}_{arch}',
+            verbose=verbose,
+            images_dir=patient_images_dir,
+            basefilename=f'{patient_id}_{followup}_{arch}',
+        )
         for metric in METRICS:
-            df[f'0-{followup}_{metric}'] = [
-                wears[fdi][metric] if (fdi in wears and wears[fdi] is not None)
+            df[f'{arch}_{baseline}-{followup}_{metric}'] = [
+                arch_wears[fdi][metric]
+                if (fdi in arch_wears and arch_wears[fdi] is not None)
                 else np.nan
                 for fdi in FDI
             ]
         gc.collect()
-    return df
+    return df, skipped
+
+def read_not_measured_rows(output_path: Path):
+    """The not-measured rows the workbook already holds, without their header."""
+    workbook = openpyxl.load_workbook(output_path, read_only=True)
+    try:
+        titles = {title.casefold(): title for title in workbook.sheetnames}
+        title = titles.get(NOT_MEASURED_SHEET_NAME.casefold())
+        if title is None:
+            return []
+        return [
+            tuple('' if cell is None else cell for cell in row)
+            for row in workbook[title].iter_rows(min_row=2, values_only=True)
+        ]
+    finally:
+        workbook.close()
+
+def write_not_measured_sheet(
+    output_path: Path, patient_id: str, skipped
+) -> None:
+    """Append this patient's not-made comparisons to the workbook's reserved sheet.
+
+    The workbook is the artifact of record, so a comparison the scans did not
+    support is written down rather than left as an absent block. Every chunk of a
+    wear job is handed the same output directory, so the rows earlier chunks
+    wrote are kept and this patient's own are replaced: one row per skip, however
+    many times the patient is written. The caller writes the patient's sheet
+    first, so the workbook exists by the time this runs.
+    """
+    if not skipped:
+        return
+    rows = [
+        (patient_id, arch, baseline, followup, reason)
+        for arch, baseline, followup, reason in skipped
+    ]
+    earlier = [
+        row for row in read_not_measured_rows(output_path)
+        if str(row[0]) != patient_id
+    ]
+    frame = pd.DataFrame(earlier + rows, columns=NOT_MEASURED_COLUMNS)
+    with pd.ExcelWriter(output_path, mode='a', engine='openpyxl',
+                       if_sheet_exists='replace') as writer:
+        frame.to_excel(writer, sheet_name=NOT_MEASURED_SHEET_NAME, index=False)
 
 def parse_args():
     parser = argparse.ArgumentParser(description="Compute dental wear heights for patients")
@@ -342,8 +497,14 @@ if __name__ == "__main__":
             continue
         patients_not_skipped += 1
         print(f"\n\n\n ############ Processing patient {patient_id}... ##################")
-        df = patient_heights(root, patient_id, verbose=args.verbose, images_dir=images_dir)
+        df, skipped = patient_heights(
+            root, patient_id, verbose=args.verbose, images_dir=images_dir
+        )
         write_patient_sheet(output_path, patient_id, df)
+        # Written here rather than inside ``patient_heights`` for the same reason
+        # the patient sheet is: this is the code that owns the workbook, and the
+        # workbook now holds both kinds of record.
+        write_not_measured_sheet(output_path, patient_id, skipped)
         # The workbook is created by the first patient's sheet, so its absence
         # still means no patient was measured.
         write_legend_sheet(output_path)
